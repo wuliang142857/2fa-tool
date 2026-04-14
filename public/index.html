@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>2FA Authenticator</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0f172a; color: #e2e8f0; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
+.container { width: 100%; max-width: 420px; padding: 20px; }
+h1 { text-align: center; font-size: 1.5rem; margin-bottom: 8px; color: #f8fafc; }
+.subtitle { text-align: center; color: #64748b; font-size: 0.85rem; margin-bottom: 32px; }
+.input-group { margin-bottom: 20px; }
+.input-group label { display: block; font-size: 0.85rem; color: #94a3b8; margin-bottom: 6px; }
+.input-group input, .input-group select { width: 100%; padding: 12px 14px; background: #1e293b; border: 1px solid #334155; border-radius: 8px; color: #f1f5f9; font-size: 0.95rem; outline: none; transition: border-color 0.2s; }
+.input-group input:focus { border-color: #3b82f6; }
+.input-row { display: flex; gap: 12px; }
+.input-row .input-group { flex: 1; }
+.code-display { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 28px; text-align: center; margin: 24px 0; position: relative; cursor: pointer; transition: border-color 0.2s; }
+.code-display:hover { border-color: #3b82f6; }
+.code-display .code { font-size: 2.8rem; font-family: 'SF Mono', 'Fira Code', monospace; letter-spacing: 8px; color: #f8fafc; margin-bottom: 12px; }
+.code-display .hint { font-size: 0.75rem; color: #64748b; }
+.progress-bar { width: 100%; height: 3px; background: #334155; border-radius: 2px; margin-top: 16px; overflow: hidden; }
+.progress-bar .fill { height: 100%; background: #3b82f6; border-radius: 2px; transition: width 1s linear; }
+.progress-bar .fill.warn { background: #f59e0b; }
+.progress-bar .fill.danger { background: #ef4444; }
+.timer { text-align: center; color: #64748b; font-size: 0.8rem; margin-top: 8px; }
+.copied { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); background: #22c55e; color: #fff; padding: 8px 20px; border-radius: 6px; font-size: 0.85rem; opacity: 0; transition: opacity 0.3s; pointer-events: none; z-index: 10; }
+.copied.show { opacity: 1; }
+.saved-list { margin-top: 32px; }
+.saved-list h3 { font-size: 0.9rem; color: #94a3b8; margin-bottom: 12px; }
+.saved-item { display: flex; align-items: center; justify-content: space-between; background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 10px 14px; margin-bottom: 8px; cursor: pointer; transition: border-color 0.2s; }
+.saved-item:hover { border-color: #3b82f6; }
+.saved-item .name { font-size: 0.9rem; color: #e2e8f0; }
+.saved-item .account { font-size: 0.75rem; color: #64748b; }
+.saved-item .del { color: #64748b; font-size: 0.8rem; padding: 4px 8px; border: none; background: none; cursor: pointer; border-radius: 4px; }
+.saved-item .del:hover { color: #ef4444; background: #1e1e2e; }
+.btn { display: inline-block; padding: 10px 20px; background: #3b82f6; color: #fff; border: none; border-radius: 8px; font-size: 0.9rem; cursor: pointer; transition: background 0.2s; }
+.btn:hover { background: #2563eb; }
+.btn-sm { padding: 6px 14px; font-size: 0.8rem; }
+.btn-outline { background: transparent; border: 1px solid #334155; color: #94a3b8; }
+.btn-outline:hover { border-color: #3b82f6; color: #3b82f6; background: transparent; }
+.actions { display: flex; gap: 8px; justify-content: center; margin-top: 16px; }
+.active-item { border-color: #3b82f6 !important; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>🔐 2FA Authenticator</h1>
+  <p class="subtitle">TOTP verification code generator</p>
+
+  <div class="input-group">
+    <label>Secret Key (Base32)</label>
+    <input type="text" id="secret" placeholder="e.g. JBSWY3DPEHPK3PXP" spellcheck="false" autocomplete="off">
+  </div>
+
+  <div class="input-row">
+    <div class="input-group">
+      <label>Digits</label>
+      <select id="digits">
+        <option value="6" selected>6 digits</option>
+        <option value="8">8 digits</option>
+      </select>
+    </div>
+    <div class="input-group">
+      <label>Period</label>
+      <select id="period">
+        <option value="30" selected>30 sec</option>
+        <option value="60">60 sec</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="actions">
+    <button class="btn btn-sm" onclick="saveAccount()">Save Account</button>
+  </div>
+
+  <div class="code-display" id="codeBox" onclick="copyCode()">
+    <div class="code" id="codeText">------</div>
+    <div class="hint">Click to copy</div>
+    <div class="progress-bar"><div class="fill" id="progress"></div></div>
+  </div>
+  <div class="timer" id="timer"></div>
+
+  <div class="copied" id="copied">Copied!</div>
+
+  <div class="saved-list" id="savedList"></div>
+</div>
+
+<script>
+// 2026-04-07: TOTP implementation using Web Crypto API (HMAC-SHA1)
+function base32Decode(str) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  str = str.replace(/[\s=-]/g, '').toUpperCase();
+  let bits = '';
+  for (const c of str) {
+    const v = alphabet.indexOf(c);
+    if (v < 0) continue;
+    bits += v.toString(2).padStart(5, '0');
+  }
+  const bytes = new Uint8Array(Math.floor(bits.length / 8));
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = parseInt(bits.slice(i * 8, i * 8 + 8), 2);
+  }
+  return bytes;
+}
+
+async function hmacSha1(key, msg) {
+  const k = await crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', k, msg);
+  return new Uint8Array(sig);
+}
+
+async function generateTOTP(secret, digits = 6, period = 30) {
+  const key = base32Decode(secret);
+  const time = Math.floor(Date.now() / 1000 / period);
+  const msg = new Uint8Array(8);
+  let t = time;
+  for (let i = 7; i >= 0; i--) { msg[i] = t & 0xff; t >>= 8; }
+  const hash = await hmacSha1(key, msg);
+  const offset = hash[hash.length - 1] & 0x0f;
+  const code = ((hash[offset] & 0x7f) << 24 | hash[offset+1] << 16 | hash[offset+2] << 8 | hash[offset+3]) % Math.pow(10, digits);
+  return code.toString().padStart(digits, '0');
+}
+
+// 2026-04-07: LocalStorage-based account persistence
+function getAccounts() {
+  try { return JSON.parse(localStorage.getItem('2fa_accounts') || '[]'); } catch { return []; }
+}
+
+function setAccounts(list) {
+  localStorage.setItem('2fa_accounts', JSON.stringify(list));
+}
+
+function saveAccount() {
+  const secret = document.getElementById('secret').value.trim();
+  if (!secret) return;
+  const name = prompt('Account name (e.g. Google - myemail@gmail.com):');
+  if (!name) return;
+  const digits = parseInt(document.getElementById('digits').value);
+  const period = parseInt(document.getElementById('period').value);
+  const accounts = getAccounts();
+  const exists = accounts.findIndex(a => a.secret === secret);
+  if (exists >= 0) { accounts[exists] = { name, secret, digits, period }; }
+  else { accounts.push({ name, secret, digits, period }); }
+  setAccounts(accounts);
+  renderAccounts();
+}
+
+function deleteAccount(idx) {
+  if (!confirm('Delete this account?')) return;
+  const accounts = getAccounts();
+  accounts.splice(idx, 1);
+  setAccounts(accounts);
+  renderAccounts();
+}
+
+function loadAccount(idx) {
+  const accounts = getAccounts();
+  const a = accounts[idx];
+  document.getElementById('secret').value = a.secret;
+  document.getElementById('digits').value = a.digits || 6;
+  document.getElementById('period').value = a.period || 30;
+  document.querySelectorAll('.saved-item').forEach((el, i) => {
+    el.classList.toggle('active-item', i === idx);
+  });
+  update();
+}
+
+function renderAccounts() {
+  const accounts = getAccounts();
+  const container = document.getElementById('savedList');
+  if (accounts.length === 0) { container.innerHTML = ''; return; }
+  container.innerHTML = '<h3>Saved Accounts</h3>' +
+    accounts.map((a, i) => `<div class="saved-item" onclick="loadAccount(${i})">
+      <div><div class="name">${escapeHtml(a.name)}</div></div>
+      <button class="del" onclick="event.stopPropagation();deleteAccount(${i})">✕</button>
+    </div>`).join('');
+}
+
+function escapeHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+async function copyCode() {
+  const code = document.getElementById('codeText').textContent;
+  if (code.includes('-')) return;
+  try {
+    await navigator.clipboard.writeText(code);
+    const el = document.getElementById('copied');
+    el.classList.add('show');
+    setTimeout(() => el.classList.remove('show'), 1500);
+  } catch {}
+}
+
+async function update() {
+  const secret = document.getElementById('secret').value.trim();
+  const digits = parseInt(document.getElementById('digits').value);
+  const period = parseInt(document.getElementById('period').value);
+  const codeEl = document.getElementById('codeText');
+  const progressEl = document.getElementById('progress');
+  const timerEl = document.getElementById('timer');
+
+  if (!secret) {
+    codeEl.textContent = '-'.repeat(digits);
+    progressEl.style.width = '0%';
+    timerEl.textContent = '';
+    return;
+  }
+
+  try {
+    const code = await generateTOTP(secret, digits, period);
+    codeEl.textContent = code;
+    const elapsed = (Date.now() / 1000) % period;
+    const remaining = Math.ceil(period - elapsed);
+    const pct = ((period - elapsed) / period) * 100;
+    progressEl.style.width = pct + '%';
+    progressEl.className = 'fill' + (remaining <= 5 ? ' danger' : remaining <= 10 ? ' warn' : '');
+    timerEl.textContent = `Refreshes in ${remaining}s`;
+  } catch {
+    codeEl.textContent = 'Invalid Key';
+    progressEl.style.width = '0%';
+    timerEl.textContent = '';
+  }
+}
+
+document.getElementById('secret').addEventListener('input', update);
+document.getElementById('digits').addEventListener('change', update);
+document.getElementById('period').addEventListener('change', update);
+
+setInterval(update, 1000);
+renderAccounts();
+update();
+</script>
+</body>
+</html>
